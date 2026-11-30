@@ -93,6 +93,15 @@ describe('User Management API', () => {
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(5);
 
+        // Verify that page 2 contains the expected usernames.
+        expect(response.body.data.map((user) => user.username)).toEqual([
+            'paginationpageuser3',
+            'paginationpageuser4',
+            'paginationpageuser5',
+            'paginationpageuser6',
+            'paginationpageuser7'
+        ]);
+
         expect(response.body.meta).toEqual({
             page: 2,
             limit: 5,
