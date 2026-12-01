@@ -2,6 +2,7 @@
 import { Router } from 'express';
 import {
   getUsers,
+  getUser,
   editUser,
   removeUser
 } from '../controllers/users.js';
@@ -81,6 +82,9 @@ router.use(requireApiLogin());
  *               $ref: '#/components/schemas/ApiError'
  */
 router.get('/', getUsers);
+
+// Retrieve one user.
+router.get('/:id', getUser);
 
 // Update a user.
 router.put('/:id', editUser);

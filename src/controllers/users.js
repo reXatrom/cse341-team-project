@@ -113,6 +113,45 @@ export async function getUsers(req, res) {
   }
 }
 
+// GET /api/users/:id
+// Admins can retrieve any user. Regular users can retrieve only themselves.
+export async function getUser(req, res) {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        error: 'Invalid user ID.'
+      });
+    }
+
+    const isAdmin = req.session.user.role === 'admin';
+    const isOwnAccount = req.session.user.id === id;
+
+    if (!isAdmin && !isOwnAccount) {
+      return res.status(403).json({
+        error: 'You cannot view this user.'
+      });
+    }
+
+    const user = await getUserById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        error: 'User not found.'
+      });
+    }
+
+    return res.status(200).json(user);
+  } catch (error) {
+    console.error('Error retrieving user:', error);
+
+    return res.status(500).json({
+      error: 'Failed to retrieve user.'
+    });
+  }
+}
+
 // PUT /api/users/:id
 // Users can update themselves. Admins can update any user.
 export async function editUser(req, res) {
