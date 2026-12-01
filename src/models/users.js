@@ -39,7 +39,7 @@ export async function verifyPassword(password, passwordHash) {
   return bcrypt.compare(password, passwordHash);
 }
 
-// Get all users.
+// Get all users without exposing their password hashes.
 export async function getAllUsers() {
   return User.find({})
     .select('-passwordHash')
@@ -99,7 +99,7 @@ export async function getPaginatedUsers({
     User.find(filter)
       .select('-passwordHash')
       .populate('role', 'name')
-      .sort(sortOptions)
+      .sort({ ...sortOptions, _id: 1 })
       .skip(skip)
       .limit(limit)
       .lean(),
@@ -121,7 +121,7 @@ export async function getPaginatedUsers({
   };
 }
 
-// Update a user.
+// Update a user's information.
 export async function updateUser(id, updateData) {
   const updates = {};
 
@@ -137,8 +137,16 @@ export async function updateUser(id, updateData) {
     updates.email = updateData.email;
   }
 
-  if (updateData.password) {
-    updates.passwordHash = await bcrypt.hash(updateData.password, 10);
+  // Validate and hash a new password before saving it.
+  if (updateData.password !== undefined && updateData.password !== '') {
+    if (
+      typeof updateData.password !== 'string' ||
+      updateData.password.length < 8
+    ) {
+      throw new Error('Password must be at least 8 characters long.');
+    }
+
+    updates.passwordHash = await bcrypt.hash(updateData.password, 12);
   }
 
   if (updateData.role !== undefined) {
