@@ -39,11 +39,15 @@ describe('User Management API', () => {
         return { user, agent, role };
     }
 
-    async function createTestUser(username, roleName = 'user') {
+    async function createTestUser(
+        username,
+        roleName = 'user',
+        displayName = 'Test User'
+    ) {
         const role = await getRoleByName(roleName);
 
         return createUser({
-            displayName: 'Test User',
+            displayName,
             username,
             email: `${username}@example.com`,
             password: 'TestPassword123',
@@ -98,6 +102,7 @@ describe('User Management API', () => {
 
             expect(response.status).toBe(200);
             expect(response.body.data).toHaveLength(5);
+
             expect(response.body.meta).toEqual({
                 page: 1,
                 limit: 5,
@@ -240,6 +245,282 @@ describe('User Management API', () => {
             );
 
             expect(response.status).toBe(400);
+        });
+    });
+
+    describe('User Role Filtering and Search', () => {
+        test('allows an administrator to filter users by role', async () => {
+            const { agent } = await createAndLoginUser(
+                'rolefilteradmin',
+                'admin'
+            );
+
+            await createTestUser('rolefilteruser1', 'user');
+            await createTestUser('rolefilteruser2', 'user');
+            await createTestUser('rolefilteradmin2', 'admin');
+
+            const response = await agent.get('/api/users?role=user');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(2);
+            expect(
+                response.body.data.every(user => user.role.name === 'user')
+            ).toBe(true);
+            expect(response.body.meta.totalItems).toBe(2);
+        });
+
+        test('allows an administrator to filter for admin users', async () => {
+            const { agent } = await createAndLoginUser(
+                'adminrolefilter',
+                'admin'
+            );
+
+            await createTestUser('adminroleuser', 'user');
+            await createTestUser('anotheradminuser', 'admin');
+
+            const response = await agent.get('/api/users?role=admin');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(2);
+            expect(
+                response.body.data.every(user => user.role.name === 'admin')
+            ).toBe(true);
+            expect(response.body.meta.totalItems).toBe(2);
+        });
+
+        test('rejects an unsupported role filter', async () => {
+            const { agent } = await createAndLoginUser(
+                'invalidrolefilteradmin',
+                'admin'
+            );
+
+            const response = await agent.get('/api/users?role=manager');
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toBe(
+                'Role must be either user or admin.'
+            );
+        });
+
+        test('allows an administrator to search users by display name', async () => {
+            const { agent } = await createAndLoginUser(
+                'displaynamesearchadmin',
+                'admin'
+            );
+
+            await createTestUser('mariauser', 'user', 'Maria Johnson');
+            await createTestUser('johnuser', 'user', 'John Smith');
+
+            const response = await agent
+                .get('/api/users')
+                .query({ q: 'mArIa' });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(1);
+            expect(response.body.data[0].username).toBe('mariauser');
+            expect(response.body.meta.totalItems).toBe(1);
+        });
+
+        test('allows an administrator to search users by username', async () => {
+            const { agent } = await createAndLoginUser(
+                'usernamesearchadmin',
+                'admin'
+            );
+
+            await createTestUser(
+                'uniquehandle',
+                'user',
+                'First Test User'
+            );
+
+            await createTestUser(
+                'anotherhandle',
+                'user',
+                'Second Test User'
+            );
+
+            const response = await agent
+                .get('/api/users')
+                .query({ q: 'uniquehandle' });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(1);
+            expect(response.body.data[0].username).toBe('uniquehandle');
+        });
+
+        test('allows an administrator to search users by email address', async () => {
+            const { agent } = await createAndLoginUser(
+                'emailsearchadmin',
+                'admin'
+            );
+
+            await createTestUser('specialmail', 'user', 'Special Mail User');
+            await createTestUser('ordinarymail', 'user', 'Ordinary Mail User');
+
+            const response = await agent
+                .get('/api/users')
+                .query({ q: 'specialmail@example.com' });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(1);
+            expect(response.body.data[0].username).toBe('specialmail');
+        });
+
+        test('returns an empty result when no users match the search', async () => {
+            const { agent } = await createAndLoginUser(
+                'emptysearchadmin',
+                'admin'
+            );
+
+            await createTestUser('existingsearchuser');
+
+            const response = await agent
+                .get('/api/users')
+                .query({ q: 'nonexistentuser' });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(0);
+            expect(response.body.meta.totalItems).toBe(0);
+            expect(response.body.meta.totalPages).toBe(0);
+        });
+
+        test('rejects a search query longer than 100 characters', async () => {
+            const { agent } = await createAndLoginUser(
+                'longsearchadmin',
+                'admin'
+            );
+
+            const response = await agent
+                .get('/api/users')
+                .query({ q: 'a'.repeat(101) });
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toBe(
+                'Search query must be a string of no more than 100 characters.'
+            );
+        });
+
+        test('combines role filtering with keyword search', async () => {
+            const { agent } = await createAndLoginUser(
+                'combinedfilteradmin',
+                'admin'
+            );
+
+            await createTestUser('memberone', 'user', 'Rail Member One');
+            await createTestUser('membertwo', 'user', 'Rail Member Two');
+            await createTestUser('adminmember', 'admin', 'Rail Admin Member');
+
+            const response = await agent
+                .get('/api/users')
+                .query({
+                    role: 'user',
+                    q: 'Rail Member'
+                });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(2);
+            expect(response.body.meta.totalItems).toBe(2);
+            expect(
+                response.body.data.every(user => user.role.name === 'user')
+            ).toBe(true);
+        });
+
+        test('keeps pagination metadata correct after filtering and searching', async () => {
+            const { agent } = await createAndLoginUser(
+                'filteredpaginationadmin',
+                'admin'
+            );
+
+            await createTestUser(
+                'filtereduserone',
+                'user',
+                'Rail Customer One'
+            );
+
+            await createTestUser(
+                'filteredusertwo',
+                'user',
+                'Rail Customer Two'
+            );
+
+            await createTestUser(
+                'filtereduserthree',
+                'user',
+                'Rail Customer Three'
+            );
+
+            await createTestUser(
+                'filteredadmin',
+                'admin',
+                'Rail Customer Admin'
+            );
+
+            const response = await agent
+                .get('/api/users')
+                .query({
+                    role: 'user',
+                    q: 'Rail Customer',
+                    page: 1,
+                    limit: 2
+                });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(2);
+
+            expect(response.body.meta).toEqual({
+                page: 1,
+                limit: 2,
+                totalItems: 3,
+                totalPages: 2,
+                hasNextPage: true,
+                hasPreviousPage: false
+            });
+        });
+
+        test('returns the correct second page of filtered search results', async () => {
+            const { agent } = await createAndLoginUser(
+                'filteredsecondpageadmin',
+                'admin'
+            );
+
+            await createTestUser(
+                'secondpageuserone',
+                'user',
+                'Search Customer One'
+            );
+
+            await createTestUser(
+                'secondpageusertwo',
+                'user',
+                'Search Customer Two'
+            );
+
+            await createTestUser(
+                'secondpageuserthree',
+                'user',
+                'Search Customer Three'
+            );
+
+            const response = await agent
+                .get('/api/users')
+                .query({
+                    role: 'user',
+                    q: 'Search Customer',
+                    page: 2,
+                    limit: 2
+                });
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(1);
+
+            expect(response.body.meta).toEqual({
+                page: 2,
+                limit: 2,
+                totalItems: 3,
+                totalPages: 2,
+                hasNextPage: false,
+                hasPreviousPage: true
+            });
         });
     });
 
