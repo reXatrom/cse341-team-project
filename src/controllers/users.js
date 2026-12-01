@@ -8,7 +8,7 @@ import {
 } from '../models/users.js';
 
 // GET /api/users
-// Admins can see all users with pagination.
+// Admins can see all users with pagination, filtering, and search.
 // Regular users can only see themselves.
 export async function getUsers(req, res) {
   try {
@@ -18,7 +18,10 @@ export async function getUsers(req, res) {
     const order = req.query.order ?? 'asc';
 
     // Validate page number.
-    if (!/^\d+$/.test(String(pageValue))) {
+    if (
+      typeof pageValue !== 'string' ||
+      !/^\d+$/.test(pageValue)
+    ) {
       return res.status(400).json({
         error: 'Page must be a positive integer.'
       });
@@ -33,7 +36,10 @@ export async function getUsers(req, res) {
     }
 
     // Validate limit.
-    if (!/^\d+$/.test(String(limitValue))) {
+    if (
+      typeof limitValue !== 'string' ||
+      !/^\d+$/.test(limitValue)
+    ) {
       return res.status(400).json({
         error: 'Limit must be a positive integer.'
       });
@@ -58,7 +64,10 @@ export async function getUsers(req, res) {
       'email'
     ];
 
-    if (!allowedSortFields.includes(sort)) {
+    if (
+      typeof sort !== 'string' ||
+      !allowedSortFields.includes(sort)
+    ) {
       return res.status(400).json({
         error: 'Invalid sort field.',
         allowedSortFields
@@ -66,25 +75,72 @@ export async function getUsers(req, res) {
     }
 
     // Validate sort order.
-    if (!['asc', 'desc'].includes(order)) {
+    if (
+      typeof order !== 'string' ||
+      !['asc', 'desc'].includes(order)
+    ) {
       return res.status(400).json({
         error: 'Order must be either asc or desc.'
       });
     }
 
-    // Admins can view all users with pagination.
+    // Validate role filter.
+    let role = null;
+
+    if (req.query.role !== undefined) {
+      if (typeof req.query.role !== 'string') {
+        return res.status(400).json({
+          error: 'Role must be either user or admin.'
+        });
+      }
+
+      role = req.query.role.trim().toLowerCase();
+
+      if (!['user', 'admin'].includes(role)) {
+        return res.status(400).json({
+          error: 'Role must be either user or admin.'
+        });
+      }
+    }
+
+    // Validate keyword search.
+    let q = null;
+
+    if (req.query.q !== undefined) {
+      if (
+        typeof req.query.q !== 'string' ||
+        req.query.q.length > 100
+      ) {
+        return res.status(400).json({
+          error: 'Search query must be a string of no more than 100 characters.'
+        });
+      }
+
+      q = req.query.q.trim() || null;
+
+      if (q && q.length > 100) {
+        return res.status(400).json({
+          error: 'Search query must be no more than 100 characters.'
+        });
+      }
+    }
+
+    // Admins can view all users with pagination and filters.
     if (req.session.user.role === 'admin') {
       const result = await getPaginatedUsers({
         page,
         limit,
         sort,
-        order
+        order,
+        role,
+        q
       });
 
       return res.status(200).json(result);
     }
 
     // Regular users can only view their own account.
+    // Search and role parameters never grant access to other accounts.
     const user = await getUserById(req.session.user.id);
 
     if (!user) {
