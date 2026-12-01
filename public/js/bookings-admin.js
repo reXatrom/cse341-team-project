@@ -57,9 +57,7 @@ function renderBookings(bookings) {
             formatDate(booking.createdAt),
             booking.ticketClass || 'N/A',
             booking.selectedDay || 'N/A',
-            Array.isArray(booking.passengers)
-                ? booking.passengers.length
-                : 0
+            booking.passengerCount ?? 0
         ];
 
         values.forEach((value) => {
@@ -76,8 +74,9 @@ function renderBookings(bookings) {
 function updatePagination(pagination) {
     state.totalPages = pagination.totalPages;
 
-    pageInformation.textContent =
-        `Page ${pagination.page} of ${pagination.totalPages}`;
+    pageInformation.textContent = pagination.totalPages === 0
+        ? 'No pages'
+        : `Page ${pagination.page} of ${pagination.totalPages}`;
 
     previousButton.disabled = !pagination.hasPreviousPage;
     nextButton.disabled = !pagination.hasNextPage;
