@@ -39,10 +39,209 @@ describe('User Management API', () => {
         return { user, agent, role };
     }
 
+    async function createTestUser(username, roleName = 'user') {
+        const role = await getRoleByName(roleName);
+
+        return createUser({
+            displayName: 'Test User',
+            username,
+            email: `${username}@example.com`,
+            password: 'TestPassword123',
+            role: role._id
+        });
+    }
+
     function expectSafeUser(user) {
         expect(user).not.toHaveProperty('passwordHash');
         expect(user).not.toHaveProperty('password');
     }
+
+    describe('User Pagination', () => {
+        test('returns the first page with the default pagination settings', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationadmin',
+                'admin'
+            );
+
+            for (let i = 1; i <= 11; i++) {
+                await createTestUser(`paginationpageuser${i}`);
+            }
+
+            const response = await agent.get('/api/users');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(10);
+
+            expect(response.body.meta).toEqual({
+                page: 1,
+                limit: 10,
+                totalItems: 12,
+                totalPages: 2,
+                hasNextPage: true,
+                hasPreviousPage: false
+            });
+
+            response.body.data.forEach(expectSafeUser);
+        });
+
+        test('returns the requested number of users per page', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationlimitadmin',
+                'admin'
+            );
+
+            for (let i = 1; i <= 11; i++) {
+                await createTestUser(`paginationlimituser${i}`);
+            }
+
+            const response = await agent.get('/api/users?page=1&limit=5');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(5);
+            expect(response.body.meta).toEqual({
+                page: 1,
+                limit: 5,
+                totalItems: 12,
+                totalPages: 3,
+                hasNextPage: true,
+                hasPreviousPage: false
+            });
+        });
+
+        test('returns the correct users and metadata for the second page', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationadmin',
+                'admin'
+            );
+
+            for (let i = 1; i <= 11; i++) {
+                await createTestUser(`paginationpageuser${i}`);
+            }
+
+            const response = await agent.get('/api/users?page=2&limit=5');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(5);
+
+            expect(response.body.data.map(user => user.username)).toEqual([
+                'paginationpageuser3',
+                'paginationpageuser4',
+                'paginationpageuser5',
+                'paginationpageuser6',
+                'paginationpageuser7'
+            ]);
+
+            expect(response.body.meta).toEqual({
+                page: 2,
+                limit: 5,
+                totalItems: 12,
+                totalPages: 3,
+                hasNextPage: true,
+                hasPreviousPage: true
+            });
+        });
+
+        test('returns the remaining users on the final page', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationadmin',
+                'admin'
+            );
+
+            for (let i = 1; i <= 11; i++) {
+                await createTestUser(`paginationpageuser${i}`);
+            }
+
+            const response = await agent.get('/api/users?page=3&limit=5');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(2);
+
+            expect(response.body.meta).toEqual({
+                page: 3,
+                limit: 5,
+                totalItems: 12,
+                totalPages: 3,
+                hasNextPage: false,
+                hasPreviousPage: true
+            });
+        });
+
+        test('returns an empty data array when the requested page is beyond the available pages', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationadmin',
+                'admin'
+            );
+
+            for (let i = 1; i <= 11; i++) {
+                await createTestUser(`paginationpageuser${i}`);
+            }
+
+            const response = await agent.get('/api/users?page=5&limit=10');
+
+            expect(response.status).toBe(200);
+            expect(response.body.data).toHaveLength(0);
+            expect(response.body.meta.totalItems).toBe(12);
+            expect(response.body.meta.totalPages).toBe(2);
+        });
+
+        test.each(['0', '-1', '1.5', 'abc'])(
+            'rejects an invalid page value: %s',
+            async (page) => {
+                const { agent } = await createAndLoginUser(
+                    'paginationinvalidpage',
+                    'admin'
+                );
+
+                const response = await agent.get(
+                    `/api/users?page=${page}`
+                );
+
+                expect(response.status).toBe(400);
+            }
+        );
+
+        test.each(['0', '-1', '1.5', 'abc', '101'])(
+            'rejects an invalid limit value: %s',
+            async (limit) => {
+                const { agent } = await createAndLoginUser(
+                    'paginationinvalidlimit',
+                    'admin'
+                );
+
+                const response = await agent.get(
+                    `/api/users?limit=${limit}`
+                );
+
+                expect(response.status).toBe(400);
+            }
+        );
+
+        test('rejects an unsupported sort field', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationsortadmin',
+                'admin'
+            );
+
+            const response = await agent.get(
+                '/api/users?sort=passwordHash'
+            );
+
+            expect(response.status).toBe(400);
+        });
+
+        test('rejects an unsupported sort order', async () => {
+            const { agent } = await createAndLoginUser(
+                'paginationorderadmin',
+                'admin'
+            );
+
+            const response = await agent.get(
+                '/api/users?order=random'
+            );
+
+            expect(response.status).toBe(400);
+        });
+    });
 
     describe('GET /api/users', () => {
         test('rejects requests from unauthenticated visitors', async () => {
@@ -62,10 +261,12 @@ describe('User Management API', () => {
             const response = await agent.get('/api/users');
 
             expect(response.status).toBe(200);
-            expect(Array.isArray(response.body)).toBe(true);
-            expect(response.body.length).toBeGreaterThanOrEqual(2);
+            expect(Array.isArray(response.body.data)).toBe(true);
+            expect(response.body.data.length).toBeGreaterThanOrEqual(2);
 
-            response.body.forEach(expectSafeUser);
+            response.body.data.forEach(expectSafeUser);
+
+            expect(response.body.meta).toBeDefined();
         });
 
         test('allows a regular user to retrieve only their own account', async () => {
@@ -76,10 +277,19 @@ describe('User Management API', () => {
             const response = await agent.get('/api/users');
 
             expect(response.status).toBe(200);
-            expect(response.body).toHaveLength(1);
-            expect(response.body[0]._id).toBe(user._id.toString());
+            expect(response.body.data).toHaveLength(1);
+            expect(response.body.data[0]._id).toBe(user._id.toString());
 
-            expectSafeUser(response.body[0]);
+            expectSafeUser(response.body.data[0]);
+
+            expect(response.body.meta).toEqual({
+                page: 1,
+                limit: 1,
+                totalItems: 1,
+                totalPages: 1,
+                hasNextPage: false,
+                hasPreviousPage: false
+            });
         });
     });
 
