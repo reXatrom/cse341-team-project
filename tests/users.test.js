@@ -333,10 +333,17 @@ describe('User Management API', () => {
             );
         });
 
-        test('rejects passwords shorter than eight characters', async () => {
+        test('rejects passwords shorter than eight characters without changing the original password hash', async () => {
             const { user, agent } = await createAndLoginUser(
                 'shortpasswordtest'
             );
+
+            const originalUser = await User.findById(user._id)
+                .select('+passwordHash');
+
+            expect(originalUser).not.toBeNull();
+
+            const originalPasswordHash = originalUser.passwordHash;
 
             const response = await agent
                 .put(`/api/users/${user._id}`)
@@ -346,9 +353,11 @@ describe('User Management API', () => {
 
             expect(response.status).toBe(400);
 
-            const unchangedUser = await User.findById(user._id);
+            const unchangedUser = await User.findById(user._id)
+                .select('+passwordHash');
 
             expect(unchangedUser).not.toBeNull();
+            expect(unchangedUser.passwordHash).toBe(originalPasswordHash);
         });
 
         test('successfully updates an account and persists the changes', async () => {
