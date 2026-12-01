@@ -53,6 +53,10 @@ describe('User Management API', () => {
         });
     }
 
+    // ==========================================
+    // USER PAGINATION TESTS
+    // ==========================================
+
     test('allows an administrator to retrieve paginated users', async () => {
         const { agent } = await createAndLoginUser(
             'paginationadmin',
@@ -78,6 +82,31 @@ describe('User Management API', () => {
         });
     });
 
+    test('returns correct metadata for the first page', async () => {
+        const { agent } = await createAndLoginUser(
+            'paginationfirstadmin',
+            'admin'
+        );
+
+        for (let i = 1; i <= 11; i++) {
+            await createTestUser(`firstpageuser${i}`);
+        }
+
+        const response = await agent.get('/api/users?page=1&limit=5');
+
+        expect(response.status).toBe(200);
+        expect(response.body.data).toHaveLength(5);
+
+        expect(response.body.meta).toEqual({
+            page: 1,
+            limit: 5,
+            totalItems: 12,
+            totalPages: 3,
+            hasNextPage: true,
+            hasPreviousPage: false
+        });
+    });
+
     test('returns the correct users for the requested page', async () => {
         const { agent } = await createAndLoginUser(
             'paginationpageadmin',
@@ -93,7 +122,6 @@ describe('User Management API', () => {
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(5);
 
-        // Verify that page 2 contains the expected usernames.
         expect(response.body.data.map((user) => user.username)).toEqual([
             'paginationpageuser3',
             'paginationpageuser4',
@@ -112,7 +140,7 @@ describe('User Management API', () => {
         });
     });
 
-    test('returns the final page with the remaining users', async () => {
+    test('returns correct metadata for the final page', async () => {
         const { agent } = await createAndLoginUser(
             'paginationlastadmin',
             'admin'
@@ -122,35 +150,85 @@ describe('User Management API', () => {
             await createTestUser(`paginationlastuser${i}`);
         }
 
-        const response = await agent.get('/api/users?page=2&limit=10');
+        const response = await agent.get('/api/users?page=3&limit=5');
 
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(2);
-        expect(response.body.meta.hasNextPage).toBe(false);
-        expect(response.body.meta.hasPreviousPage).toBe(true);
+
+        expect(response.body.meta).toEqual({
+            page: 3,
+            limit: 5,
+            totalItems: 12,
+            totalPages: 3,
+            hasNextPage: false,
+            hasPreviousPage: true
+        });
     });
 
-    test('rejects an invalid page number', async () => {
+    test('returns an empty list when requesting a page beyond available pages', async () => {
         const { agent } = await createAndLoginUser(
-            'invalidpageadmin',
+            'paginationbeyondadmin',
             'admin'
         );
 
-        const response = await agent.get('/api/users?page=0');
+        for (let i = 1; i <= 11; i++) {
+            await createTestUser(`beyondpageuser${i}`);
+        }
 
-        expect(response.status).toBe(400);
+        const response = await agent.get('/api/users?page=5&limit=10');
+
+        expect(response.status).toBe(200);
+        expect(response.body.data).toHaveLength(0);
+
+        expect(response.body.meta).toEqual({
+            page: 5,
+            limit: 10,
+            totalItems: 12,
+            totalPages: 2,
+            hasNextPage: false,
+            hasPreviousPage: true
+        });
     });
 
-    test('rejects a limit greater than 100', async () => {
-        const { agent } = await createAndLoginUser(
-            'invalidlimitadmin',
-            'admin'
-        );
+    // ==========================================
+    // INVALID PAGINATION INPUT TESTS
+    // ==========================================
 
-        const response = await agent.get('/api/users?limit=101');
+    test.each(['0', '-1', '1.5', 'abc'])(
+        'rejects invalid page value: %s',
+        async (page) => {
+            const { agent } = await createAndLoginUser(
+                `invalidpage${page.replace(/[^a-zA-Z0-9]/g, '')}`,
+                'admin'
+            );
 
-        expect(response.status).toBe(400);
-    });
+            const response = await agent.get(
+                `/api/users?page=${encodeURIComponent(page)}`
+            );
+
+            expect(response.status).toBe(400);
+        }
+    );
+
+    test.each(['0', '-1', '1.5', 'abc', '101'])(
+        'rejects invalid limit value: %s',
+        async (limit) => {
+            const { agent } = await createAndLoginUser(
+                `invalidlimit${limit.replace(/[^a-zA-Z0-9]/g, '')}`,
+                'admin'
+            );
+
+            const response = await agent.get(
+                `/api/users?limit=${encodeURIComponent(limit)}`
+            );
+
+            expect(response.status).toBe(400);
+        }
+    );
+
+    // ==========================================
+    // SORTING VALIDATION TESTS
+    // ==========================================
 
     test('rejects an unsupported sort field', async () => {
         const { agent } = await createAndLoginUser(
@@ -174,6 +252,10 @@ describe('User Management API', () => {
         expect(response.status).toBe(400);
     });
 
+    // ==========================================
+    // USER ACCESS TESTS
+    // ==========================================
+
     test('allows a regular user to retrieve only their own account', async () => {
         const { user, agent } = await createAndLoginUser(
             'regularpaginationuser'
@@ -186,8 +268,20 @@ describe('User Management API', () => {
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(1);
         expect(response.body.data[0]._id).toBe(user._id.toString());
-        expect(response.body.meta.totalItems).toBe(1);
+
+        expect(response.body.meta).toEqual({
+            page: 1,
+            limit: 1,
+            totalItems: 1,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPreviousPage: false
+        });
     });
+
+    // ==========================================
+    // USER UPDATE TESTS
+    // ==========================================
 
     test('prevents a regular user from changing their own role to admin', async () => {
         const { user, agent, role } = await createAndLoginUser(
@@ -203,6 +297,7 @@ describe('User Management API', () => {
             });
 
         expect(response.status).toBe(403);
+
         expect(response.body.error).toBe(
             'You cannot change your account role.'
         );
@@ -250,6 +345,10 @@ describe('User Management API', () => {
         expect(updatedUser.displayName).toBe('Updated Test User');
         expect(updatedUser.email).toBe('updateduser@example.com');
     });
+
+    // ==========================================
+    // USER DELETE TESTS
+    // ==========================================
 
     test('successfully deletes an account', async () => {
         const { user, agent } = await createAndLoginUser(
