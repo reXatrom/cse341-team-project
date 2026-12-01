@@ -1,6 +1,7 @@
 
 import { beforeEach, describe, expect, test } from 'vitest';
 import request from 'supertest';
+import bcrypt from 'bcryptjs';
 
 import app from '../app.js';
 import User from '../src/models/schemas/users.js';
@@ -68,9 +69,7 @@ describe('User Management API', () => {
         });
 
         test('allows a regular user to retrieve only their own account', async () => {
-            const { user, agent } = await createAndLoginUser(
-                'readself'
-            );
+            const { user, agent } = await createAndLoginUser('readself');
 
             await createAndLoginUser('readanother');
 
@@ -113,9 +112,7 @@ describe('User Management API', () => {
         });
 
         test('allows a regular user to retrieve their own account', async () => {
-            const { user, agent } = await createAndLoginUser(
-                'singleowner'
-            );
+            const { user, agent } = await createAndLoginUser('singleowner');
 
             const response = await agent.get(
                 `/api/users/${user._id}`
@@ -127,9 +124,7 @@ describe('User Management API', () => {
         });
 
         test('prevents a regular user from retrieving another user account', async () => {
-            const { agent } = await createAndLoginUser(
-                'singleblocked'
-            );
+            const { agent } = await createAndLoginUser('singleblocked');
 
             const { user } = await createAndLoginUser('singleother');
 
@@ -172,83 +167,377 @@ describe('User Management API', () => {
         });
     });
 
-    test('prevents a regular user from changing their own role to admin', async () => {
-        const { user, agent, role } = await createAndLoginUser(
-            'regularroletest'
-        );
+    describe('PUT /api/users/:id', () => {
+        test('rejects requests from unauthenticated visitors', async () => {
+            const { user } = await createAndLoginUser('putunauth');
 
-        const adminRole = await getRoleByName('admin');
+            const response = await request(app)
+                .put(`/api/users/${user._id}`)
+                .send({
+                    displayName: 'Unauthorized Update'
+                });
 
-        const response = await agent
-            .put(`/api/users/${user._id}`)
-            .send({
-                role: adminRole._id
-            });
+            expect(response.status).toBe(401);
+        });
 
-        expect(response.status).toBe(403);
-        expect(response.body.error).toBe(
-            'You cannot change your account role.'
-        );
+        test('prevents a regular user from updating another user', async () => {
+            const { agent } = await createAndLoginUser('putblocked');
 
-        const unchangedUser = await User.findById(user._id);
+            const { user } = await createAndLoginUser('puttarget');
 
-        expect(unchangedUser.role.toString()).toBe(role._id.toString());
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    displayName: 'Unauthorized Update'
+                });
+
+            expect(response.status).toBe(403);
+            expect(response.body.error).toBe(
+                'You cannot update this user.'
+            );
+
+            const unchangedUser = await User.findById(user._id);
+
+            expect(unchangedUser.displayName).toBe('Test User');
+        });
+
+        test('allows an administrator to update another user', async () => {
+            const { agent } = await createAndLoginUser(
+                'putadmin',
+                'admin'
+            );
+
+            const { user } = await createAndLoginUser('putadmintarget');
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    displayName: 'Updated By Admin'
+                });
+
+            expect(response.status).toBe(200);
+            expect(response.body.message).toBe(
+                'User updated successfully.'
+            );
+
+            expectSafeUser(response.body.user);
+
+            const updatedUser = await User.findById(user._id);
+
+            expect(updatedUser.displayName).toBe('Updated By Admin');
+        });
+
+        test('prevents a regular user from changing their own role to admin', async () => {
+            const { user, agent, role } = await createAndLoginUser(
+                'regularroletest'
+            );
+
+            const adminRole = await getRoleByName('admin');
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    role: adminRole._id
+                });
+
+            expect(response.status).toBe(403);
+            expect(response.body.error).toBe(
+                'You cannot change your account role.'
+            );
+
+            const unchangedUser = await User.findById(user._id);
+
+            expect(unchangedUser.role.toString()).toBe(
+                role._id.toString()
+            );
+        });
+
+        test('rejects invalid user IDs', async () => {
+            const { agent } = await createAndLoginUser(
+                'putinvalid',
+                'admin'
+            );
+
+            const response = await agent
+                .put('/api/users/not-an-object-id')
+                .send({
+                    displayName: 'Invalid ID Update'
+                });
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toBe('Invalid user ID.');
+        });
+
+        test('returns 404 when updating a nonexistent user', async () => {
+            const { agent } = await createAndLoginUser(
+                'putmissing',
+                'admin'
+            );
+
+            const response = await agent
+                .put('/api/users/507f1f77bcf86cd799439011')
+                .send({
+                    displayName: 'Missing User Update'
+                });
+
+            expect(response.status).toBe(404);
+            expect(response.body.error).toBe('User not found.');
+        });
+
+        test('rejects unsupported update fields', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'putunsupported'
+            );
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    isAdmin: true
+                });
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toContain(
+                'Unsupported update field'
+            );
+        });
+
+        test('rejects an empty update object', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'putempty'
+            );
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({});
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toBe(
+                'Provide at least one field to update.'
+            );
+        });
+
+        test('rejects invalid email addresses', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'putemail'
+            );
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    email: 'not-an-email'
+                });
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toBe(
+                'Please provide a valid email address.'
+            );
+        });
+
+        test('rejects passwords shorter than eight characters', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'shortpasswordtest'
+            );
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    password: 'short'
+                });
+
+            expect(response.status).toBe(400);
+
+            const unchangedUser = await User.findById(user._id);
+
+            expect(unchangedUser).not.toBeNull();
+        });
+
+        test('successfully updates an account and persists the changes', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'successfulupdatetest'
+            );
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    displayName: 'Updated Test User',
+                    email: 'updateduser@example.com'
+                });
+
+            expect(response.status).toBe(200);
+            expect(response.body.message).toBe(
+                'User updated successfully.'
+            );
+
+            expectSafeUser(response.body.user);
+
+            const updatedUser = await User.findById(user._id);
+
+            expect(updatedUser.displayName).toBe('Updated Test User');
+            expect(updatedUser.email).toBe('updateduser@example.com');
+        });
+
+        test('rejects an update using an email address already owned by another user', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'duplicateupdateowner'
+            );
+
+            await createAndLoginUser('duplicateupdatetarget');
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    email: 'duplicateupdatetarget@example.com'
+                });
+
+            expect(response.status).toBe(409);
+            expect(response.body.error).toBe(
+                'Username or email already exists.'
+            );
+
+            const unchangedUser = await User.findById(user._id);
+
+            expect(unchangedUser.email).toBe(
+                'duplicateupdateowner@example.com'
+            );
+        });
+
+        test('updates a password using a new hash without exposing it', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'passwordupdatetest'
+            );
+
+            const response = await agent
+                .put(`/api/users/${user._id}`)
+                .send({
+                    password: 'NewPassword123'
+                });
+
+            expect(response.status).toBe(200);
+            expectSafeUser(response.body.user);
+
+            const updatedUser = await User.findById(user._id)
+                .select('+passwordHash');
+
+            expect(updatedUser.passwordHash).toBeDefined();
+            expect(updatedUser.passwordHash).not.toBe('NewPassword123');
+
+            const newPasswordMatches = await bcrypt.compare(
+                'NewPassword123',
+                updatedUser.passwordHash
+            );
+
+            const oldPasswordMatches = await bcrypt.compare(
+                'TestPassword123',
+                updatedUser.passwordHash
+            );
+
+            expect(newPasswordMatches).toBe(true);
+            expect(oldPasswordMatches).toBe(false);
+        });
     });
 
-    test('rejects passwords shorter than eight characters', async () => {
-        const { user, agent } = await createAndLoginUser(
-            'shortpasswordtest'
-        );
+    describe('DELETE /api/users/:id', () => {
+        test('rejects requests from unauthenticated visitors', async () => {
+            const { user } = await createAndLoginUser('deleteunauth');
 
-        const response = await agent
-            .put(`/api/users/${user._id}`)
-            .send({
-                password: 'short'
-            });
+            const response = await request(app).delete(
+                `/api/users/${user._id}`
+            );
 
-        expect(response.status).toBe(400);
+            expect(response.status).toBe(401);
+        });
 
-        const unchangedUser = await User.findById(user._id);
+        test('prevents a regular user from deleting another user', async () => {
+            const { agent } = await createAndLoginUser('deleteblocked');
 
-        expect(unchangedUser).not.toBeNull();
-    });
+            const { user } = await createAndLoginUser('deletetarget');
 
-    test('successfully updates an account', async () => {
-        const { user, agent } = await createAndLoginUser(
-            'successfulupdatetest'
-        );
+            const response = await agent.delete(
+                `/api/users/${user._id}`
+            );
 
-        const response = await agent
-            .put(`/api/users/${user._id}`)
-            .send({
-                displayName: 'Updated Test User',
-                email: 'updateduser@example.com'
-            });
+            expect(response.status).toBe(403);
+            expect(response.body.error).toBe(
+                'You cannot delete this user.'
+            );
 
-        expect(response.status).toBe(200);
-        expect(response.body.message).toBe('User updated successfully.');
+            const unchangedUser = await User.findById(user._id);
 
-        const updatedUser = await User.findById(user._id);
+            expect(unchangedUser).not.toBeNull();
+        });
 
-        expect(updatedUser.displayName).toBe('Updated Test User');
-        expect(updatedUser.email).toBe('updateduser@example.com');
-    });
+        test('allows an administrator to delete another user', async () => {
+            const { agent } = await createAndLoginUser(
+                'deleteadmin',
+                'admin'
+            );
 
-    test('successfully deletes an account', async () => {
-        const { user, agent } = await createAndLoginUser(
-            'successfuldeletetest'
-        );
+            const { user } = await createAndLoginUser('deleteadmintarget');
 
-        const response = await agent.delete(
-            `/api/users/${user._id}`
-        );
+            const response = await agent.delete(
+                `/api/users/${user._id}`
+            );
 
-        expect(response.status).toBe(200);
-        expect(response.body.message).toBe('User deleted successfully.');
-        expect(response.body.redirect).toBe('/auth/login');
+            expect(response.status).toBe(200);
+            expect(response.body.message).toBe(
+                'User deleted successfully.'
+            );
 
-        const deletedUser = await User.findById(user._id);
+            const deletedUser = await User.findById(user._id);
 
-        expect(deletedUser).toBeNull();
+            expect(deletedUser).toBeNull();
+        });
+
+        test('rejects invalid user IDs', async () => {
+            const { agent } = await createAndLoginUser(
+                'deleteinvalid',
+                'admin'
+            );
+
+            const response = await agent.delete(
+                '/api/users/not-an-object-id'
+            );
+
+            expect(response.status).toBe(400);
+            expect(response.body.error).toBe('Invalid user ID.');
+        });
+
+        test('returns 404 when deleting a nonexistent user', async () => {
+            const { agent } = await createAndLoginUser(
+                'deletemissing',
+                'admin'
+            );
+
+            const response = await agent.delete(
+                '/api/users/507f1f77bcf86cd799439011'
+            );
+
+            expect(response.status).toBe(404);
+            expect(response.body.error).toBe('User not found.');
+        });
+
+        test('successfully deletes an account and ends its session', async () => {
+            const { user, agent } = await createAndLoginUser(
+                'successfuldeletetest'
+            );
+
+            const response = await agent.delete(
+                `/api/users/${user._id}`
+            );
+
+            expect(response.status).toBe(200);
+            expect(response.body.message).toBe(
+                'User deleted successfully.'
+            );
+            expect(response.body.redirect).toBe('/auth/login');
+
+            const deletedUser = await User.findById(user._id);
+
+            expect(deletedUser).toBeNull();
+
+            const loginPageResponse = await agent.get('/auth/login');
+
+            expect(loginPageResponse.status).toBe(200);
+        });
     });
 });
