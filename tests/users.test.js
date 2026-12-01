@@ -759,4 +759,272 @@ describe('User Management API', () => {
             expect(loginPageResponse.status).toBe(200);
         });
     });
+    describe('User Role Filtering and Keyword Search', () => {
+  test('allows administrators to filter users by the user role', async () => {
+    const { agent } = await createAndLoginUser('rolefilteradmin', 'admin');
+
+    await createTestUser('rolefilteruser1', 'user');
+    await createTestUser('rolefilteruser2', 'user');
+    await createTestUser('rolefilteradmin2', 'admin');
+
+    const response = await agent
+      .get('/api/users')
+      .query({ role: 'user' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(2);
+    expect(
+      response.body.data.every((user) => user.role.name === 'user')
+    ).toBe(true);
+  });
+
+  test('allows administrators to filter users by the admin role', async () => {
+    const { agent } = await createAndLoginUser('adminrolefilter1', 'admin');
+
+    await createTestUser('adminrolefilter2', 'admin');
+    await createTestUser('adminrolefilteruser', 'user');
+
+    const response = await agent
+      .get('/api/users')
+      .query({ role: 'admin' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(2);
+    expect(
+      response.body.data.every((user) => user.role.name === 'admin')
+    ).toBe(true);
+  });
+
+  test('accepts role filters without regard to letter case', async () => {
+    const { agent } = await createAndLoginUser('casefilteradmin', 'admin');
+    await createTestUser('casefilteruser', 'user');
+
+    const response = await agent
+      .get('/api/users')
+      .query({ role: 'USER' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(1);
+    expect(response.body.data[0].role.name).toBe('user');
+  });
+
+  test.each(['manager', ''])(
+    'rejects an unsupported role filter: "%s"',
+    async (role) => {
+      const { agent } = await createAndLoginUser('invalidroleadmin', 'admin');
+
+      const response = await agent
+        .get('/api/users')
+        .query({ role });
+
+      expect(response.status).toBe(400);
+    }
+  );
+
+  test('rejects repeated role query parameters', async () => {
+    const { agent } = await createAndLoginUser('repeatedroleadmin', 'admin');
+
+    const response = await agent.get('/api/users?role=user&role=admin');
+
+    expect(response.status).toBe(400);
+  });
+
+  test('searches display name, username, and email', async () => {
+    const { agent } = await createAndLoginUser('searchfieldsadmin', 'admin');
+    const userRole = await getRoleByName('user');
+
+    await createUser({
+      displayName: 'Coastal Operations',
+      username: 'coastaloperator',
+      email: 'coastal.contact@example.com',
+      password: 'TestPassword123',
+      role: userRole._id
+    });
+
+    const displayNameResponse = await agent
+      .get('/api/users')
+      .query({ q: 'Coastal Operations' });
+
+    const usernameResponse = await agent
+      .get('/api/users')
+      .query({ q: 'coastaloperator' });
+
+    const emailResponse = await agent
+      .get('/api/users')
+      .query({ q: 'coastal.contact@example.com' });
+
+    expect(displayNameResponse.status).toBe(200);
+    expect(
+      displayNameResponse.body.data.map((user) => user.username)
+    ).toContain('coastaloperator');
+
+    expect(usernameResponse.status).toBe(200);
+    expect(
+      usernameResponse.body.data.map((user) => user.username)
+    ).toContain('coastaloperator');
+
+    expect(emailResponse.status).toBe(200);
+    expect(
+      emailResponse.body.data.map((user) => user.username)
+    ).toContain('coastaloperator');
+  });
+
+  test('performs keyword searches without regard to letter case', async () => {
+    const { agent } = await createAndLoginUser('casesearchadmin', 'admin');
+    const userRole = await getRoleByName('user');
+
+    await createUser({
+      displayName: 'Mountain Railway',
+      username: 'mountainrail',
+      email: 'mountain@example.com',
+      password: 'TestPassword123',
+      role: userRole._id
+    });
+
+    const response = await agent
+      .get('/api/users')
+      .query({ q: 'MOUNTAIN RAILWAY' });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.data.map((user) => user.username)
+    ).toContain('mountainrail');
+  });
+
+  test('returns an empty result when no users match the search', async () => {
+    const { agent } = await createAndLoginUser('nomatchsearchadmin', 'admin');
+
+    const response = await agent
+      .get('/api/users')
+      .query({ q: 'NoMatchingUserExists12345' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual([]);
+    expect(response.body.meta.totalItems).toBe(0);
+    expect(response.body.meta.totalPages).toBe(0);
+  });
+
+  test('rejects repeated keyword query parameters', async () => {
+    const { agent } = await createAndLoginUser('repeatedsearchadmin', 'admin');
+
+    const response = await agent.get('/api/users?q=first&q=second');
+
+    expect(response.status).toBe(400);
+  });
+
+  test('rejects keyword searches longer than 100 characters', async () => {
+    const { agent } = await createAndLoginUser('longsearchadmin', 'admin');
+
+    const response = await agent
+      .get('/api/users')
+      .query({ q: 'a'.repeat(101) });
+
+    expect(response.status).toBe(400);
+  });
+
+  test('combines role filtering, keyword searching, and pagination', async () => {
+    const { agent } = await createAndLoginUser('combinedfilteradmin', 'admin');
+    const userRole = await getRoleByName('user');
+    const adminRole = await getRoleByName('admin');
+
+    await createUser({
+      displayName: 'Kizuna Search One',
+      username: 'kizunasearchone',
+      email: 'kizuna.one@example.com',
+      password: 'TestPassword123',
+      role: userRole._id
+    });
+
+    await createUser({
+      displayName: 'Kizuna Search Two',
+      username: 'kizunasearchtwo',
+      email: 'kizuna.two@example.com',
+      password: 'TestPassword123',
+      role: userRole._id
+    });
+
+    await createUser({
+      displayName: 'Kizuna Search Admin',
+      username: 'kizunasearchadmin',
+      email: 'kizuna.admin@example.com',
+      password: 'TestPassword123',
+      role: adminRole._id
+    });
+
+    const response = await agent
+      .get('/api/users')
+      .query({
+        role: 'user',
+        q: 'Kizuna Search',
+        page: 2,
+        limit: 1
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(1);
+    expect(response.body.data[0].role.name).toBe('user');
+    expect(response.body.meta.page).toBe(2);
+    expect(response.body.meta.limit).toBe(1);
+    expect(response.body.meta.totalItems).toBe(2);
+    expect(response.body.meta.totalPages).toBe(2);
+  });
+
+  test('keeps regular users restricted to their own account when filters are supplied', async () => {
+    const { agent, user } = await createAndLoginUser('regularfilteruser', 'user');
+
+    await createTestUser('anotherfilteruser', 'user');
+    await createTestUser('anotherfilteradmin', 'admin');
+
+    const response = await agent
+      .get('/api/users')
+      .query({
+        role: 'admin',
+        q: 'anotherfilteradmin'
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(1);
+    expect(response.body.data[0]._id).toBe(user._id.toString());
+    expect(response.body.data[0].username).toBe('regularfilteruser');
+  });
+  test('treats regex-special characters in keyword searches literally', async () => {
+    const { agent } = await createAndLoginUser('regexsearchadmin', 'admin');
+    const userRole = await getRoleByName('user');
+
+    await createUser({
+      displayName: 'Railway [Express]',
+      username: 'literalregexuser',
+      email: 'literalregex@example.com',
+      password: 'TestPassword123',
+      role: userRole._id
+    });
+
+    const response = await agent
+      .get('/api/users')
+      .query({ q: '[Express]' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(1);
+    expect(response.body.data[0].username).toBe('literalregexuser');
+  });
+
+  test('returns correct empty pagination metadata when a role has no matching users', async () => {
+    const { agent } = await createAndLoginUser('emptyroleadmin', 'admin');
+
+    const response = await agent
+      .get('/api/users')
+      .query({ role: 'user' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual([]);
+    expect(response.body.meta).toEqual({
+      page: 1,
+      limit: 10,
+      totalItems: 0,
+      totalPages: 0,
+      hasNextPage: false,
+      hasPreviousPage: false
+    });
+  });
+});
 });
