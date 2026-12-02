@@ -1,19 +1,22 @@
 
 import { Router } from 'express';
-import { getBookings } from '../controllers/bookings.js';
-import { requireApiRole } from '../middleware/auth.js';
+import {
+    getBookings,
+    getBookingByIdController
+} from '../controllers/bookings.js';
+import { requireApiLogin } from '../middleware/auth.js';
 
 const router = Router();
 
-// All bookings API endpoints require administrator access.
-router.use(requireApiRole('admin'));
+// All bookings API endpoints require authentication.
+router.use(requireApiLogin());
 
 /**
  * @swagger
  * /api/bookings:
  *   get:
  *     summary: Retrieve filtered and paginated bookings
- *     description: Returns bookings in descending booking-date order. Supports filtering by ticket class and booking date range. Only administrators can access this endpoint.
+ *     description: Admins can retrieve all bookings. Standard users can retrieve only their own bookings. Supports filtering by ticket class and booking date range.
  *     tags: [Bookings]
  *     security:
  *       - sessionAuth: []
@@ -24,14 +27,14 @@ router.use(requireApiRole('admin'));
  *           type: integer
  *           minimum: 1
  *           default: 1
- *         description: Page number to retrieve.
+ *         description: Page number.
  *       - in: query
  *         name: limit
  *         schema:
  *           type: integer
- *           enum: [10]
  *           default: 10
- *         description: Number of bookings per page. Fixed at 10.
+ *           enum: [10]
+ *         description: Number of bookings per page. Must be 10.
  *       - in: query
  *         name: ticketClass
  *         schema:
@@ -43,13 +46,13 @@ router.use(requireApiRole('admin'));
  *         schema:
  *           type: string
  *           format: date
- *         description: Include bookings created on or after this date (YYYY-MM-DD).
+ *         description: Filter bookings from this date (YYYY-MM-DD).
  *       - in: query
  *         name: endDate
  *         schema:
  *           type: string
  *           format: date
- *         description: Include bookings created on or before this date (YYYY-MM-DD).
+ *         description: Filter bookings through this date (YYYY-MM-DD).
  *     responses:
  *       200:
  *         description: Filtered and paginated bookings retrieved successfully.
@@ -93,13 +96,64 @@ router.use(requireApiRole('admin'));
  *         description: Invalid pagination or filter parameter.
  *       401:
  *         description: Authentication required.
- *       403:
- *         description: Administrator access required.
  *       500:
  *         description: Internal server error.
  */
 
 // GET /api/bookings - Retrieve filtered and paginated bookings.
 router.get('/', getBookings);
+
+/**
+ * @swagger
+ * /api/bookings/{id}:
+ *   get:
+ *     summary: Retrieve an individual booking
+ *     description: Admins can access any booking. Standard users can access only their own bookings.
+ *     tags: [Bookings]
+ *     security:
+ *       - sessionAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Booking confirmation ID.
+ *     responses:
+ *       200:
+ *         description: Booking retrieved successfully.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     id:
+ *                       type: string
+ *                     createdAt:
+ *                       type: string
+ *                       format: date-time
+ *                     ticketClass:
+ *                       type: string
+ *                     selectedDay:
+ *                       type: string
+ *                     passengerCount:
+ *                       type: integer
+ *       400:
+ *         description: Invalid booking ID.
+ *       401:
+ *         description: Authentication required.
+ *       403:
+ *         description: Not authorized to access this booking.
+ *       404:
+ *         description: Booking not found.
+ *       500:
+ *         description: Internal server error.
+ */
+
+// GET /api/bookings/:id - Retrieve one booking.
+router.get('/:id', getBookingByIdController);
 
 export default router;

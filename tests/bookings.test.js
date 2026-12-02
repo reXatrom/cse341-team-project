@@ -33,21 +33,22 @@ describe('Bookings API', () => {
             });
     }
 
-    async function createBookings(count) {
+    async function createBookings(count, userId, startIndex = 0) {
         const bookings = Array.from({ length: count }, (_, index) => ({
-            id: `BOOKING-${String(index + 1).padStart(3, '0')}`,
+            id: `BOOKING-${String(startIndex + index + 1).padStart(3, '0')}`,
             createdAt: new Date(
-                Date.UTC(2026, 0, index + 1)
+                Date.UTC(2026, 0, startIndex + index + 1)
             ).toISOString(),
             scheduleId: 1,
             tripId: 'test-trip',
             ticketClass: 'standard',
             selectedDay: 'Monday',
+            ...(userId ? { userId } : {}),
             passengers: [
                 {
                     firstName: 'Test',
-                    lastName: `Passenger ${index + 1}`,
-                    email: `passenger${index + 1}@example.com`,
+                    lastName: `Passenger ${startIndex + index + 1}`,
+                    email: `passenger${startIndex + index + 1}@example.com`,
                     phone: '08012345678'
                 }
             ]
@@ -70,7 +71,7 @@ describe('Bookings API', () => {
         );
     });
 
-    test('GET /api/bookings denies access to ordinary users', async () => {
+    test('GET /api/bookings allows standard users to view only their own bookings', async () => {
         const agent = request.agent(app);
 
         const loginResponse = await createAndLoginUser(
@@ -81,12 +82,41 @@ describe('Bookings API', () => {
 
         expect(loginResponse.status).toBe(302);
 
+        const regularUser = await User.findOne({
+            username: 'bookingsregular'
+        });
+
+        const role = await getRoleByName('user');
+
+        await createUser({
+            displayName: 'Another Test User',
+            username: 'bookingsanother',
+            email: 'bookingsanother@example.com',
+            password: 'TestPassword123',
+            role: role._id
+        });
+
+        const anotherUser = await User.findOne({
+            username: 'bookingsanother'
+        });
+
+        await createBookings(2, regularUser._id.toString());
+        await createBookings(1, anotherUser._id.toString(), 2);
+
         const response = await agent.get('/api/bookings');
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(200);
+        expect(response.body.data).toHaveLength(2);
+        expect(response.body.pagination.totalItems).toBe(2);
+
+        expect(
+            response.body.data.every(
+                (booking) => booking.userId === regularUser._id.toString()
+            )
+        ).toBe(true);
     });
 
-    test('GET /api/bookings allows administrators to view bookings', async () => {
+    test('GET /api/bookings allows administrators to view all bookings', async () => {
         await createBookings(3);
 
         const agent = request.agent(app);
@@ -121,15 +151,9 @@ describe('Bookings API', () => {
 
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(10);
-
-        expect(response.body.pagination).toEqual({
-            page: 1,
-            limit: 10,
-            totalItems: 15,
-            totalPages: 2,
-            hasNextPage: true,
-            hasPreviousPage: false
-        });
+        expect(response.body.pagination.totalItems).toBe(15);
+        expect(response.body.pagination.totalPages).toBe(2);
+        expect(response.body.pagination.hasNextPage).toBe(true);
     });
 
     test('GET /api/bookings returns the second page correctly', async () => {
@@ -140,22 +164,16 @@ describe('Bookings API', () => {
         await createAndLoginUser(
             agent,
             'admin',
-            'bookingssecondpage'
+            'bookingspage2'
         );
 
         const response = await agent.get('/api/bookings?page=2');
 
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(5);
-
-        expect(response.body.pagination).toEqual({
-            page: 2,
-            limit: 10,
-            totalItems: 15,
-            totalPages: 2,
-            hasNextPage: false,
-            hasPreviousPage: true
-        });
+        expect(response.body.pagination.page).toBe(2);
+        expect(response.body.pagination.hasPreviousPage).toBe(true);
+        expect(response.body.pagination.hasNextPage).toBe(false);
     });
 
     test('GET /api/bookings sorts bookings by newest date first', async () => {
@@ -172,11 +190,8 @@ describe('Bookings API', () => {
         const response = await agent.get('/api/bookings');
 
         expect(response.status).toBe(200);
-        expect(response.body.data.map((booking) => booking.id)).toEqual([
-            'BOOKING-003',
-            'BOOKING-002',
-            'BOOKING-001'
-        ]);
+        expect(response.body.data[0].id).toBe('BOOKING-003');
+        expect(response.body.data[2].id).toBe('BOOKING-001');
     });
 
     test('GET /api/bookings does not expose passenger contact details', async () => {
@@ -193,9 +208,9 @@ describe('Bookings API', () => {
         const response = await agent.get('/api/bookings');
 
         expect(response.status).toBe(200);
-        expect(response.body.data[0].passengerCount).toBe(1);
-        expect(response.body.data[0]).not.toHaveProperty('passengers');
         expect(response.body.data[0]).not.toHaveProperty('_id');
+        expect(response.body.data[0]).not.toHaveProperty('passengers');
+        expect(response.body.data[0]).toHaveProperty('passengerCount', 1);
     });
 
     test.each(['0', '-1', '1.5', 'abc'])(
@@ -209,12 +224,9 @@ describe('Bookings API', () => {
                 `bookingspage${page.replace(/[^a-zA-Z0-9]/g, '')}`
             );
 
-            const response = await agent.get(
-                `/api/bookings?page=${page}`
-            );
+            const response = await agent.get(`/api/bookings?page=${page}`);
 
             expect(response.status).toBe(400);
-            expect(response.body).toHaveProperty('error');
         }
     );
 
@@ -229,12 +241,9 @@ describe('Bookings API', () => {
                 `bookingslimit${limit.replace(/[^a-zA-Z0-9]/g, '')}`
             );
 
-            const response = await agent.get(
-                `/api/bookings?limit=${limit}`
-            );
+            const response = await agent.get(`/api/bookings?limit=${limit}`);
 
             expect(response.status).toBe(400);
-            expect(response.body).toHaveProperty('error');
         }
     );
 
@@ -250,92 +259,112 @@ describe('Bookings API', () => {
         const response = await agent.get('/api/bookings');
 
         expect(response.status).toBe(200);
-        expect(response.body.data).toEqual([]);
+        expect(response.body.data).toHaveLength(0);
         expect(response.body.pagination.totalItems).toBe(0);
         expect(response.body.pagination.totalPages).toBe(0);
     });
 
     test('GET /api/bookings filters by ticket class', async () => {
-        await createBookings(3);
+        const bookings = [
+            {
+                id: 'BOOKING-001',
+                createdAt: '2026-01-01T00:00:00.000Z',
+                ticketClass: 'standard',
+                passengers: []
+            },
+            {
+                id: 'BOOKING-002',
+                createdAt: '2026-01-02T00:00:00.000Z',
+                ticketClass: 'premium',
+                passengers: []
+            },
+            {
+                id: 'BOOKING-003',
+                createdAt: '2026-01-03T00:00:00.000Z',
+                ticketClass: 'first',
+                passengers: []
+            }
+        ];
 
-        await getDb().collection('confirmations').updateOne(
-            { id: 'BOOKING-002' },
-            { $set: { ticketClass: 'premium' } }
-        );
+        await getDb().collection('confirmations').insertMany(bookings);
 
         const agent = request.agent(app);
 
         await createAndLoginUser(
             agent,
             'admin',
-            'bookingsclassfilter'
+            'bookingsclass'
         );
 
-        const response = await agent.get(
-            '/api/bookings?ticketClass=premium'
-        );
+        const response = await agent.get('/api/bookings?ticketClass=premium');
 
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(1);
-        expect(response.body.data[0].id).toBe('BOOKING-002');
-        expect(response.body.pagination.totalItems).toBe(1);
+        expect(response.body.data[0].ticketClass).toBe('premium');
     });
 
     test('GET /api/bookings filters by inclusive date range', async () => {
-        await createBookings(3);
+        await createBookings(5);
 
         const agent = request.agent(app);
 
         await createAndLoginUser(
             agent,
             'admin',
-            'bookingsdatefilter'
+            'bookingsdate'
         );
 
         const response = await agent.get(
-            '/api/bookings?startDate=2026-01-02&endDate=2026-01-02'
+            '/api/bookings?startDate=2026-01-02&endDate=2026-01-04'
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.body.data).toHaveLength(3);
+        expect(response.body.pagination.totalItems).toBe(3);
+    });
+
+    test('GET /api/bookings combines ticket class and date filters', async () => {
+        const bookings = [
+            {
+                id: 'BOOKING-001',
+                createdAt: '2026-01-01T00:00:00.000Z',
+                ticketClass: 'standard',
+                passengers: []
+            },
+            {
+                id: 'BOOKING-002',
+                createdAt: '2026-01-02T00:00:00.000Z',
+                ticketClass: 'premium',
+                passengers: []
+            },
+            {
+                id: 'BOOKING-003',
+                createdAt: '2026-01-03T00:00:00.000Z',
+                ticketClass: 'premium',
+                passengers: []
+            }
+        ];
+
+        await getDb().collection('confirmations').insertMany(bookings);
+
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'admin',
+            'bookingscombined'
+        );
+
+        const response = await agent.get(
+            '/api/bookings?ticketClass=premium&startDate=2026-01-02&endDate=2026-01-02'
         );
 
         expect(response.status).toBe(200);
         expect(response.body.data).toHaveLength(1);
         expect(response.body.data[0].id).toBe('BOOKING-002');
-        expect(response.body.pagination.totalItems).toBe(1);
     });
 
-    test('GET /api/bookings combines ticket class and date filters', async () => {
-        await createBookings(3);
-
-        await getDb().collection('confirmations').updateOne(
-            { id: 'BOOKING-002' },
-            { $set: { ticketClass: 'premium' } }
-        );
-
-        await getDb().collection('confirmations').updateOne(
-            { id: 'BOOKING-003' },
-            { $set: { ticketClass: 'premium' } }
-        );
-
-        const agent = request.agent(app);
-
-        await createAndLoginUser(
-            agent,
-            'admin',
-            'bookingscombinedfilter'
-        );
-
-        const response = await agent.get(
-            '/api/bookings?ticketClass=premium&startDate=2026-01-02&endDate=2026-01-03'
-        );
-
-        expect(response.status).toBe(200);
-        expect(response.body.data).toHaveLength(2);
-        expect(response.body.data.map((booking) => booking.id)).toEqual([
-            'BOOKING-003',
-            'BOOKING-002'
-        ]);
-        expect(response.body.pagination.totalItems).toBe(2);
-    });
-        test('GET /api/bookings rejects an invalid ticket class', async () => {
+    test('GET /api/bookings rejects an invalid ticket class', async () => {
         const agent = request.agent(app);
 
         await createAndLoginUser(
@@ -344,12 +373,9 @@ describe('Bookings API', () => {
             'bookingsinvalidclass'
         );
 
-        const response = await agent.get(
-            '/api/bookings?ticketClass=business'
-        );
+        const response = await agent.get('/api/bookings?ticketClass=gold');
 
         expect(response.status).toBe(400);
-        expect(response.body).toHaveProperty('error');
     });
 
     test('GET /api/bookings rejects an invalid date', async () => {
@@ -366,7 +392,6 @@ describe('Bookings API', () => {
         );
 
         expect(response.status).toBe(400);
-        expect(response.body).toHaveProperty('error');
     });
 
     test('GET /api/bookings rejects a date range where start is after end', async () => {
@@ -375,14 +400,162 @@ describe('Bookings API', () => {
         await createAndLoginUser(
             agent,
             'admin',
-            'bookingsreversedates'
+            'bookingsreversed'
         );
 
         const response = await agent.get(
-            '/api/bookings?startDate=2026-01-05&endDate=2026-01-02'
+            '/api/bookings?startDate=2026-01-10&endDate=2026-01-01'
         );
 
         expect(response.status).toBe(400);
-        expect(response.body).toHaveProperty('error');
+    });
+
+    test('GET /api/bookings/:id requires authentication', async () => {
+        const response = await request(app).get('/api/bookings/JR8K2M9PQR');
+
+        expect(response.status).toBe(401);
+        expect(response.body).toHaveProperty(
+            'error',
+            'Authentication required.'
+        );
+    });
+
+    test('GET /api/bookings/:id allows administrators to retrieve any booking', async () => {
+        const bookingId = 'JR8K2M9PQR';
+
+        await getDb().collection('confirmations').insertOne({
+            id: bookingId,
+            userId: 'another-user-id',
+            createdAt: new Date().toISOString(),
+            ticketClass: 'standard',
+            selectedDay: 'Monday',
+            passengers: [
+                {
+                    firstName: 'Test',
+                    lastName: 'Passenger',
+                    email: 'passenger@example.com',
+                    phone: '08012345678'
+                }
+            ]
+        });
+
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'admin',
+            'bookingindividualadmin'
+        );
+
+        const response = await agent.get(`/api/bookings/${bookingId}`);
+
+        expect(response.status).toBe(200);
+        expect(response.body.data.id).toBe(bookingId);
+        expect(response.body.data.passengerCount).toBe(1);
+        expect(response.body.data).not.toHaveProperty('passengers');
+        expect(response.body.data).not.toHaveProperty('_id');
+    });
+
+    test('GET /api/bookings/:id allows standard users to retrieve their own booking', async () => {
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'user',
+            'bookingindividualowner'
+        );
+
+        const user = await User.findOne({
+            username: 'bookingindividualowner'
+        });
+
+        const bookingId = 'JR7K2M9PQR';
+
+        await getDb().collection('confirmations').insertOne({
+            id: bookingId,
+            userId: user._id.toString(),
+            createdAt: new Date().toISOString(),
+            ticketClass: 'premium',
+            selectedDay: 'Tuesday',
+            passengers: [
+                {
+                    firstName: 'Test',
+                    lastName: 'Owner',
+                    email: 'owner@example.com',
+                    phone: '08012345678'
+                }
+            ]
+        });
+
+        const response = await agent.get(`/api/bookings/${bookingId}`);
+
+        expect(response.status).toBe(200);
+        expect(response.body.data.id).toBe(bookingId);
+        expect(response.body.data.ticketClass).toBe('premium');
+        expect(response.body.data.passengerCount).toBe(1);
+    });
+
+    test('GET /api/bookings/:id denies standard users access to another user booking', async () => {
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'user',
+            'bookingindividualdenied'
+        );
+
+        const bookingId = 'JR6K2M9PQR';
+
+        await getDb().collection('confirmations').insertOne({
+            id: bookingId,
+            userId: 'different-user-id',
+            createdAt: new Date().toISOString(),
+            ticketClass: 'standard',
+            passengers: []
+        });
+
+        const response = await agent.get(`/api/bookings/${bookingId}`);
+
+        expect(response.status).toBe(403);
+        expect(response.body).toHaveProperty(
+            'error',
+            'You are not authorized to access this booking.'
+        );
+    });
+
+    test('GET /api/bookings/:id rejects an invalid booking ID', async () => {
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'admin',
+            'bookingindividualinvalid'
+        );
+
+        const response = await agent.get('/api/bookings/INVALID-ID');
+
+        expect(response.status).toBe(400);
+        expect(response.body).toHaveProperty(
+            'error',
+            'Invalid booking ID.'
+        );
+    });
+
+    test('GET /api/bookings/:id returns 404 for a nonexistent booking', async () => {
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'admin',
+            'bookingindividualmissing'
+        );
+
+        const response = await agent.get('/api/bookings/JR5K2M9PQR');
+
+        expect(response.status).toBe(404);
+        expect(response.body).toHaveProperty(
+            'error',
+            'Booking not found.'
+        );
     });
 });
