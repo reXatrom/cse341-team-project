@@ -186,6 +186,52 @@ describe('Bookings API', () => {
         expect(response.body.pagination.hasNextPage).toBe(false);
     });
 
+    // Task 3: Verify pagination is applied after filtering.
+    test('GET /api/bookings paginates filtered results and returns correct metadata', async () => {
+        const bookings = Array.from({ length: 15 }, (_, index) => ({
+            id: `FILTERED-BOOKING-${String(index + 1).padStart(3, '0')}`,
+            createdAt: new Date(
+                Date.UTC(2026, 1, index + 1)
+            ).toISOString(),
+            ticketClass: index < 12 ? 'premium' : 'standard',
+            passengers: []
+        }));
+
+        await getDb()
+            .collection('confirmations')
+            .insertMany(bookings);
+
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'admin',
+            'bookingsfilteredpagination'
+        );
+
+        const response = await agent.get(
+            '/api/bookings?ticketClass=premium&page=2'
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.body.data).toHaveLength(2);
+
+        expect(
+            response.body.data.every(
+                (booking) => booking.ticketClass === 'premium'
+            )
+        ).toBe(true);
+
+        expect(response.body.pagination).toEqual({
+            page: 2,
+            limit: 10,
+            totalItems: 12,
+            totalPages: 2,
+            hasNextPage: false,
+            hasPreviousPage: true
+        });
+    });
+
     test('GET /api/bookings sorts bookings by newest date first', async () => {
         await createBookings(3);
 
@@ -273,6 +319,33 @@ describe('Bookings API', () => {
         expect(response.body.data).toHaveLength(0);
         expect(response.body.pagination.totalItems).toBe(0);
         expect(response.body.pagination.totalPages).toBe(0);
+    });
+
+    // Task 3: Verify behavior when the requested page exceeds available pages.
+    test('GET /api/bookings returns an empty list for a page beyond the available results', async () => {
+        await createBookings(15);
+
+        const agent = request.agent(app);
+
+        await createAndLoginUser(
+            agent,
+            'admin',
+            'bookingsoutofrange'
+        );
+
+        const response = await agent.get('/api/bookings?page=3');
+
+        expect(response.status).toBe(200);
+        expect(response.body.data).toHaveLength(0);
+
+        expect(response.body.pagination).toEqual({
+            page: 3,
+            limit: 10,
+            totalItems: 15,
+            totalPages: 2,
+            hasNextPage: false,
+            hasPreviousPage: true
+        });
     });
 
     test('GET /api/bookings filters by ticket class', async () => {
