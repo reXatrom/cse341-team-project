@@ -647,7 +647,7 @@ describe('Bookings API', () => {
 
     // Integration tests for booking creation and ownership.
 
-    test('POST /trips/book saves the authenticated user as the booking owner', async () => {
+    test('POST /trips/book creates a booking using seeded trip data and saves the authenticated user as owner', async () => {
         const agent = request.agent(app);
 
         const loginResponse = await createAndLoginUser(
@@ -662,13 +662,35 @@ describe('Bookings API', () => {
             username: 'bookingsubmissionowner'
         });
 
+        const db = getDb();
+
+        // Retrieve actual seeded records from the test database.
+        const schedule = await db.collection('schedules').findOne({
+            id: 1
+        });
+
+        const trip = await db.collection('trips').findOne({
+            id: 'alpine-panorama'
+        });
+
+        const ticketClass = await db.collection('ticketClasses').findOne({
+            class: 'standard'
+        });
+
+        expect(schedule).not.toBeNull();
+        expect(trip).not.toBeNull();
+        expect(ticketClass).not.toBeNull();
+
+        expect(schedule.tripId).toBe(trip.id);
+        expect(schedule.daysOfWeek).toContain('monday');
+
         const response = await agent
             .post('/trips/book')
             .send({
-                scheduleId: 1,
-                tripId: 'test-trip',
-                ticketClass: 'standard',
-                selectedDay: 'Monday',
+                scheduleId: schedule.id,
+                tripId: trip.id,
+                ticketClass: ticketClass.class,
+                selectedDay: 'monday',
                 passengers: [
                     {
                         firstName: 'Test',
@@ -686,14 +708,102 @@ describe('Bookings API', () => {
 
         const confirmationId = response.headers.location.split('/').pop();
 
+        const savedBooking = await db.collection('confirmations').findOne({
+            id: confirmationId
+        });
+
+        // Confirm that the booking was persisted.
+        expect(savedBooking).not.toBeNull();
+        expect(savedBooking.id).toBe(confirmationId);
+
+        // Confirm that the authenticated user owns the booking.
+        expect(savedBooking.userId).toBe(user._id.toString());
+
+        // Confirm that the submitted seeded trip details were saved.
+        expect(savedBooking.scheduleId).toBe(schedule.id);
+        expect(savedBooking.tripId).toBe(trip.id);
+        expect(savedBooking.ticketClass).toBe(ticketClass.class);
+        expect(savedBooking.selectedDay).toBe('monday');
+
+        // Confirm that the passenger details were saved.
+        expect(savedBooking.passengers).toHaveLength(1);
+        expect(savedBooking.passengers[0]).toMatchObject({
+            firstName: 'Test',
+            lastName: 'Booking',
+            email: 'booking@example.com',
+            phone: '08012345678'
+        });
+
+        // Confirm that the handler generated a valid creation timestamp.
+        expect(savedBooking.createdAt).toBeTruthy();
+        expect(Number.isNaN(Date.parse(savedBooking.createdAt))).toBe(false);
+    });
+
+    test('POST /trips/book prevents users from spoofing the booking owner', async () => {
+        const ownerAgent = request.agent(app);
+        const attackerAgent = request.agent(app);
+
+        const ownerLogin = await createAndLoginUser(
+            ownerAgent,
+            'user',
+            'realbookingowner'
+        );
+
+        expect(ownerLogin.status).toBe(302);
+
+        const attackerLogin = await createAndLoginUser(
+            attackerAgent,
+            'user',
+            'fakebookingowner'
+        );
+
+        expect(attackerLogin.status).toBe(302);
+
+        const owner = await User.findOne({
+            username: 'realbookingowner'
+        });
+
+        const attacker = await User.findOne({
+            username: 'fakebookingowner'
+        });
+
+        const response = await ownerAgent
+            .post('/trips/book')
+            .send({
+                scheduleId: 1,
+                tripId: 'alpine-panorama',
+                ticketClass: 'standard',
+                selectedDay: 'monday',
+
+                // Attempt to submit another user's ID.
+                userId: attacker._id.toString(),
+
+                passengers: [
+                    {
+                        firstName: 'Test',
+                        lastName: 'Owner',
+                        email: 'owner@example.com',
+                        phone: '08012345678'
+                    }
+                ]
+            });
+
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toMatch(
+            /^\/trips\/confirmation\/JR[A-Z0-9]{8}$/
+        );
+
+        const confirmationId = response.headers.location.split('/').pop();
+
         const savedBooking = await getDb()
             .collection('confirmations')
             .findOne({ id: confirmationId });
 
         expect(savedBooking).not.toBeNull();
-        expect(savedBooking.userId).toBe(user._id.toString());
-        expect(savedBooking.ticketClass).toBe('standard');
-        expect(savedBooking.tripId).toBe('test-trip');
+
+        // The authenticated user's ID must override the submitted userId.
+        expect(savedBooking.userId).toBe(owner._id.toString());
+        expect(savedBooking.userId).not.toBe(attacker._id.toString());
     });
 
     test('POST /trips/book prevents unauthenticated users from submitting bookings', async () => {
@@ -705,9 +815,9 @@ describe('Bookings API', () => {
             .post('/trips/book')
             .send({
                 scheduleId: 1,
-                tripId: 'test-trip',
+                tripId: 'alpine-panorama',
                 ticketClass: 'standard',
-                selectedDay: 'Monday',
+                selectedDay: 'monday',
                 passengers: [
                     {
                         firstName: 'Test',
