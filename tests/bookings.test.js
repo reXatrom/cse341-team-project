@@ -100,8 +100,16 @@ describe('Bookings API', () => {
             username: 'bookingsanother'
         });
 
-        await createBookings(2, regularUser._id.toString());
-        await createBookings(1, anotherUser._id.toString(), 2);
+        const ownBookings = await createBookings(
+            2,
+            regularUser._id.toString()
+        );
+
+        await createBookings(
+            1,
+            anotherUser._id.toString(),
+            2
+        );
 
         const response = await agent.get('/api/bookings');
 
@@ -109,11 +117,13 @@ describe('Bookings API', () => {
         expect(response.body.data).toHaveLength(2);
         expect(response.body.pagination.totalItems).toBe(2);
 
-        expect(
-            response.body.data.every(
-                (booking) => booking.userId === regularUser._id.toString()
-            )
-        ).toBe(true);
+        // Compare IDs without depending on the API's newest-first ordering.
+        expect(response.body.data.map((booking) => booking.id).sort()).toEqual(
+            ownBookings.map((booking) => booking.id).sort()
+        );
+
+        // The internal ownership field must not be exposed.
+        expect(response.body.data[0]).not.toHaveProperty('userId');
     });
 
     test('GET /api/bookings allows administrators to view all bookings', async () => {
@@ -194,7 +204,7 @@ describe('Bookings API', () => {
         expect(response.body.data[2].id).toBe('BOOKING-001');
     });
 
-    test('GET /api/bookings does not expose passenger contact details', async () => {
+    test('GET /api/bookings does not expose private booking details', async () => {
         await createBookings(1);
 
         const agent = request.agent(app);
@@ -210,6 +220,7 @@ describe('Bookings API', () => {
         expect(response.status).toBe(200);
         expect(response.body.data[0]).not.toHaveProperty('_id');
         expect(response.body.data[0]).not.toHaveProperty('passengers');
+        expect(response.body.data[0]).not.toHaveProperty('userId');
         expect(response.body.data[0]).toHaveProperty('passengerCount', 1);
     });
 
@@ -454,6 +465,7 @@ describe('Bookings API', () => {
         expect(response.body.data.passengerCount).toBe(1);
         expect(response.body.data).not.toHaveProperty('passengers');
         expect(response.body.data).not.toHaveProperty('_id');
+        expect(response.body.data).not.toHaveProperty('userId');
     });
 
     test('GET /api/bookings/:id allows standard users to retrieve their own booking', async () => {
@@ -493,6 +505,7 @@ describe('Bookings API', () => {
         expect(response.body.data.id).toBe(bookingId);
         expect(response.body.data.ticketClass).toBe('premium');
         expect(response.body.data.passengerCount).toBe(1);
+        expect(response.body.data).not.toHaveProperty('userId');
     });
 
     test('GET /api/bookings/:id denies standard users access to another user booking', async () => {
@@ -557,5 +570,87 @@ describe('Bookings API', () => {
             'error',
             'Booking not found.'
         );
+    });
+
+    // Integration tests for booking creation and ownership.
+
+    test('POST /trips/book saves the authenticated user as the booking owner', async () => {
+        const agent = request.agent(app);
+
+        const loginResponse = await createAndLoginUser(
+            agent,
+            'user',
+            'bookingsubmissionowner'
+        );
+
+        expect(loginResponse.status).toBe(302);
+
+        const user = await User.findOne({
+            username: 'bookingsubmissionowner'
+        });
+
+        const response = await agent
+            .post('/trips/book')
+            .send({
+                scheduleId: 1,
+                tripId: 'test-trip',
+                ticketClass: 'standard',
+                selectedDay: 'Monday',
+                passengers: [
+                    {
+                        firstName: 'Test',
+                        lastName: 'Booking',
+                        email: 'booking@example.com',
+                        phone: '08012345678'
+                    }
+                ]
+            });
+
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toMatch(
+            /^\/trips\/confirmation\/JR[A-Z0-9]{8}$/
+        );
+
+        const confirmationId = response.headers.location.split('/').pop();
+
+        const savedBooking = await getDb()
+            .collection('confirmations')
+            .findOne({ id: confirmationId });
+
+        expect(savedBooking).not.toBeNull();
+        expect(savedBooking.userId).toBe(user._id.toString());
+        expect(savedBooking.ticketClass).toBe('standard');
+        expect(savedBooking.tripId).toBe('test-trip');
+    });
+
+    test('POST /trips/book prevents unauthenticated users from submitting bookings', async () => {
+        const bookingsBefore = await getDb()
+            .collection('confirmations')
+            .countDocuments();
+
+        const response = await request(app)
+            .post('/trips/book')
+            .send({
+                scheduleId: 1,
+                tripId: 'test-trip',
+                ticketClass: 'standard',
+                selectedDay: 'Monday',
+                passengers: [
+                    {
+                        firstName: 'Test',
+                        lastName: 'Unauthenticated',
+                        email: 'unauthenticated@example.com',
+                        phone: '08012345678'
+                    }
+                ]
+            });
+
+        expect(response.status).toBe(302);
+
+        const bookingsAfter = await getDb()
+            .collection('confirmations')
+            .countDocuments();
+
+        expect(bookingsAfter).toBe(bookingsBefore);
     });
 });

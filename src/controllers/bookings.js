@@ -13,7 +13,10 @@ const parseDate = (value) => {
 
     const date = new Date(`${value}T00:00:00.000Z`);
 
-    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    if (
+        Number.isNaN(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== value
+    ) {
         return null;
     }
 
@@ -21,8 +24,14 @@ const parseDate = (value) => {
 };
 
 // Remove private booking fields before returning a booking.
+// userId is retained internally for ownership checks but never exposed.
 const formatBooking = (booking) => {
-    const { _id, passengers = [], ...safeBooking } = booking;
+    const {
+        _id,
+        passengers = [],
+        userId,
+        ...safeBooking
+    } = booking;
 
     return {
         ...safeBooking,
@@ -50,7 +59,10 @@ export const getBookings = async (req, res) => {
 
         const { ticketClass, startDate, endDate } = req.query;
 
-        if (ticketClass && !validTicketClasses.includes(ticketClass)) {
+        if (
+            ticketClass &&
+            !validTicketClasses.includes(ticketClass)
+        ) {
             return res.status(400).json({
                 error: 'Invalid ticket class.'
             });
@@ -78,7 +90,10 @@ export const getBookings = async (req, res) => {
                 });
             }
 
-            if (parsedStartDate && parsedEndDate < parsedStartDate) {
+            if (
+                parsedStartDate &&
+                parsedEndDate < parsedStartDate
+            ) {
                 return res.status(400).json({
                     error: 'End date cannot be earlier than start date.'
                 });
@@ -90,11 +105,13 @@ export const getBookings = async (req, res) => {
             startDate: parsedStartDate,
             endDate: parsedEndDate
                 ? new Date(
-                    new Date(parsedEndDate).getTime() + 24 * 60 * 60 * 1000
+                    new Date(parsedEndDate).getTime() +
+                    24 * 60 * 60 * 1000
                 ).toISOString()
                 : undefined
         };
 
+        // Standard users can only retrieve their own bookings.
         if (req.session.user.role !== 'admin') {
             filters.userId = req.session.user.id;
         }
@@ -148,6 +165,7 @@ export const getBookingByIdController = async (req, res) => {
             });
         }
 
+        // Check ownership before returning the booking.
         if (
             req.session.user.role !== 'admin' &&
             booking.userId !== req.session.user.id
