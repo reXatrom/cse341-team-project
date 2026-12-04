@@ -8,7 +8,7 @@ const options = {
       title: 'Kizuna Rail Trips API',
       version: '1.0.0',
       description:
-        'API documentation for Kizuna Rail trips, trains, and user management.'
+        'API documentation for Kizuna Rail trips, trains, bookings, and user management.'
     },
     servers: [
       {
@@ -26,12 +26,21 @@ const options = {
         description: 'Train catalogue and pagination'
       },
       {
+        name: 'Bookings',
+        description: 'Administrator operations for viewing bookings'
+      },
+      {
         name: 'Users',
         description: 'User management and pagination'
       }
     ],
     components: {
       securitySchemes: {
+        sessionAuth: {
+          type: 'apiKey',
+          in: 'cookie',
+          name: 'connect.sid'
+        },
         cookieAuth: {
           type: 'apiKey',
           in: 'cookie',
@@ -129,6 +138,7 @@ const options = {
   apis: [
     './src/routes/trips-api.js',
     './src/routes/trains.js',
+    './src/routes/bookings.js',
     './src/routes/users.js'
   ]
 };
